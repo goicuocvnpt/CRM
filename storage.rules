@@ -1,0 +1,11 @@
+
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      // Chỉ cho phép người dùng đã đăng nhập thao tác (tạm thời)
+      // Bạn có thể siết chặt hơn: chỉ Admin mới được upload/download backup file
+      allow read, write: if request.auth != null;
+    }
+  }
+}

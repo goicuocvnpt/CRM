@@ -1,0 +1,105 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- HELPER FUNCTIONS ---
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Load user data an toàn
+    function getUserData() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) 
+             ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data 
+             : {};
+    }
+
+    // Các hàm này tốn 1 Read. Cần dùng thận trọng.
+    function getUserRole() {
+      return getUserData().get('role', 'STAFF');
+    }
+
+    function getUserGroups() {
+      return getUserData().get('groupIds', []);
+    }
+
+    function isAdmin() {
+      return isSignedIn() && getUserRole() == 'ADMIN';
+    }
+
+    function isManager() {
+      return isSignedIn() && (getUserRole() == 'MANAGER' || getUserRole() == 'ADMIN');
+    }
+
+    // --- RULES ---
+
+    // 1. USERS
+    match /users/{userId} {
+      // Ưu tiên check chính chủ trước (nhanh), sau đó mới check Admin (chậm)
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create, delete: if false; 
+      allow update: if isSignedIn() && (
+          (request.auth.uid == userId && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'isTwoFactorEnabled', 'twoFactorSecret', 'groupIds'])) 
+          || isAdmin()
+      );
+    }
+
+    // 2. GROUPS & CATEGORIES (Public Config)
+    match /groups/{groupId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+    match /categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // 3. REPORTS
+    match /reports/{reportId} {
+      allow write: if isAdmin();
+      
+      // LOGIC ĐỌC: Ưu tiên check điều kiện không dùng get() trước
+      allow read: if isSignedIn() && (
+        // 1. Check ID trực tiếp (Rất nhanh, không tốn Read)
+        (request.auth.uid in resource.data.get('allowedUserIds', [])) ||
+        
+        // 2. Check Admin (Tốn 1 Read) - Manager cũng cần xem hết? Tạm thời chỉ Admin quản lý Reports
+        isAdmin() ||
+
+        // 3. Check Groups (Tốn 1 Read)
+        (
+           resource.data.get('allowedGroupIds', []).size() > 0 && 
+           getUserGroups().hasAny(resource.data.get('allowedGroupIds', []))
+        )
+      );
+    }
+
+    // 4. FEEDBACK
+    match /feedback/{feedbackId} {
+      allow create: if isSignedIn() && request.resource.data.submittedBy == request.auth.token.email;
+      
+      // Ưu tiên chủ sở hữu đọc trước (Nhanh)
+      allow read: if isSignedIn() && (
+          resource.data.submittedBy == request.auth.token.email || 
+          isManager()
+      );
+      
+      allow update: if isManager();
+      allow delete: if isAdmin();
+    }
+
+    // 5. LOGS
+    match /logs/{logId} {
+      allow create: if isSignedIn() && request.resource.data.userEmail == request.auth.token.email;
+      
+      allow read: if isSignedIn() && (
+          resource.data.userEmail == request.auth.token.email || 
+          isAdmin()
+      );
+      allow update, delete: if false;
+    }
+  }
+}
